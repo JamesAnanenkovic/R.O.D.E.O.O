@@ -1,0 +1,40 @@
+[workspace]
+members = [".", "gui"]
+default-members = ["."]
+resolver = "2"
+
+[package]
+name = "rodeo"
+version = "0.1.0"
+edition = "2021"
+authors = ["RODEO Development"]
+description = "Relevant One Damn Eye Open Opponent - a small bitboard chess engine"
+license = "MIT"
+
+[lib]
+name = "rodeo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rodeo"
+path = "src/main.rs"
+
+[features]
+default = []
+# Build / link the NASM helpers in asm/. Off by default so the engine always
+# builds with a pure-Rust toolchain. Enable with: cargo build --features asm
+asm = []
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[[bench]]
+name = "perft"
+harness = false
