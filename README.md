@@ -51,6 +51,21 @@ cargo build --release --features asm
 
 The `asm` feature requires `nasm` and `ar` in `PATH`.
 
+## Prebuilt releases
+
+Standalone Linux and Windows binaries are attached to the GitHub release:
+
+<https://github.com/JamesAnanenkovic/R.O.D.E.O.O/releases>
+
+| Platform | Archive | Contents |
+| --- | --- | --- |
+| Linux x86-64 | `rodeo-0.1.0-linux-x86_64.tar.gz` | `rodeo`, `play`, `rodeo-gui` |
+| Windows x86-64 | `rodeo-0.1.0-windows-x86_64.zip` | `rodeo.exe`, `play.exe`, `rodeo-gui.exe` |
+
+No Rust toolchain is needed to run these. The Linux GUI needs a desktop session
+with OpenGL (X11 or Wayland); the engine and terminal game only need glibc.
+Checksums are published as `SHA256SUMS.txt`.
+
 ## Windows build
 
 A ready-to-run pure-Rust Windows x86-64 package is available at:
