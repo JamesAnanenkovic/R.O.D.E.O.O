@@ -1,6 +1,7 @@
 use rodeo::board::fen::parse_fen;
 use rodeo::board::move_to_uci;
 use rodeo::board::movegen::generate_legal;
+use rodeo::board::Color;
 use rodeo::uci::commands::parse_uci_move;
 
 fn moves(fen: &str) -> Vec<String> {
@@ -66,6 +67,27 @@ fn illegal_uci_moves_are_rejected() {
     assert!(parse_uci_move(&mut pos, "e2e5").is_none());
     assert!(parse_uci_move(&mut pos, "e7e5").is_none());
     assert!(parse_uci_move(&mut pos, "a1a8").is_none());
+}
+
+#[test]
+fn null_move_restores_position() {
+    let mut pos = parse_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").unwrap();
+    let original_hash = pos.hash;
+    let original_board = pos.board;
+    let original_fen = rodeo::board::fen::to_fen(&pos);
+    let history_len = pos.history.len();
+
+    let undo = pos.make_null();
+    assert_eq!(pos.side, Color::Black);
+    assert!(pos.ep.is_none());
+    assert_eq!(pos.history.len(), history_len);
+
+    pos.unmake_null(undo);
+    assert_eq!(pos.side, Color::White);
+    assert_eq!(pos.hash, original_hash);
+    assert_eq!(pos.board, original_board);
+    assert_eq!(rodeo::board::fen::to_fen(&pos), original_fen);
+    assert_eq!(pos.history.len(), history_len);
 }
 
 #[test]

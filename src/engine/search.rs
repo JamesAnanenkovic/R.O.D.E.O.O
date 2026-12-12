@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::board::movegen::generate_legal;
+use crate::board::movegen::{generate_legal, generate_pseudo};
 use crate::board::position::Position;
-use crate::board::{Move, PieceType, FLAG_EP};
-use crate::engine::evaluation::evaluate;
+use crate::board::{code_kind, Color, Move, PieceType, FLAG_EP};
+use crate::engine::evaluation::{evaluate, PIECE_VALUE};
 use crate::engine::ordering::{order_moves, History};
 use crate::engine::time::SearchLimits;
 use crate::engine::transposition::{Bound, TranspositionTable};
@@ -17,6 +17,51 @@ pub const INF: i32 = 1_000_000;
 /// Mate scores are `MATE - ply_to_mate`.
 pub const MATE: i32 = 300_000;
 pub const MAX_PLY: usize = 128;
+pub const MAX_MATE_PLY: i32 = MAX_PLY as i32;
+
+#[inline]
+fn is_mate_score(score: i32) -> bool {
+    score.abs() >= MATE - MAX_MATE_PLY
+}
+
+/// Convert a node-relative mate score into the ply-independent form stored in
+/// the transposition table, and back again.
+#[inline]
+fn score_to_tt(score: i32, ply: usize) -> i32 {
+    if score >= MATE - MAX_MATE_PLY {
+        score + ply as i32
+    } else if score <= -MATE + MAX_MATE_PLY {
+        score - ply as i32
+    } else {
+        score
+    }
+}
+
+#[inline]
+fn score_from_tt(score: i32, ply: usize) -> i32 {
+    if score >= MATE - MAX_MATE_PLY {
+        score - ply as i32
+    } else if score <= -MATE + MAX_MATE_PLY {
+        score + ply as i32
+    } else {
+        score
+    }
+}
+
+#[inline]
+fn mover_king_is_safe(pos: &Position, us: Color) -> bool {
+    !pos.is_square_attacked(pos.king_square(us), pos.side)
+}
+
+#[inline]
+fn has_non_pawn_material(pos: &Position, color: crate::board::Color) -> bool {
+    let c = color.index();
+    pos.pieces[c][PieceType::Knight.index()]
+        | pos.pieces[c][PieceType::Bishop.index()]
+        | pos.pieces[c][PieceType::Rook.index()]
+        | pos.pieces[c][PieceType::Queen.index()]
+        != 0
+}
 
 #[derive(Clone, Debug)]
 pub struct SearchInfo {
@@ -46,6 +91,8 @@ pub struct Searcher {
     pub deadline: Option<Instant>,
     pub stopped: bool,
     pub bum_mode: bool,
+    /// True while a null-move search is active, to forbid consecutive nulls.
+    null_move: bool,
     rng: u64,
 }
 
@@ -66,6 +113,7 @@ impl Searcher {
             deadline: None,
             stopped: false,
             bum_mode: false,
+            null_move: false,
             rng: seed,
         }
     }
@@ -81,6 +129,7 @@ impl Searcher {
     {
         self.nodes = 0;
         self.stopped = false;
+        self.null_move = false;
         let start = Instant::now();
         self.deadline = limits.compute_deadline(pos.side, start);
 
@@ -91,9 +140,39 @@ impl Searcher {
         let mut best_move: Option<Move> = None;
         let mut best_score = 0i32;
         let mut completed_depth = 0i32;
+        let mut previous_score = 0i32;
 
         for depth in 1..=max_depth as i32 {
-            let (score, mv, pv) = self.search_root(pos, depth);
+            let mut window = 25i32;
+            let mut alpha = -INF;
+            let mut beta = INF;
+            if depth >= 4 && completed_depth > 0 {
+                alpha = (previous_score - window).max(-INF);
+                beta = (previous_score + window).min(INF);
+            }
+
+            let (score, mv, pv) = loop {
+                let (mut score, mv, pv) = self.search_root(pos, depth, alpha, beta);
+                if self.stopped {
+                    break (score, mv, pv);
+                }
+
+                if score <= alpha && alpha > -INF {
+                    beta = (alpha + beta) / 2;
+                    alpha = (score - window).max(-INF);
+                    window = (window * 2).min(INF);
+                    continue;
+                }
+                if score >= beta && beta < INF {
+                    beta = (score + window).min(INF);
+                    window = (window * 2).min(INF);
+                    continue;
+                }
+
+                score = score.clamp(-INF, INF);
+                break (score, mv, pv);
+            };
+
             if self.stopped {
                 break;
             }
@@ -102,6 +181,7 @@ impl Searcher {
                 best_move = Some(m);
             }
             best_score = score;
+            previous_score = score;
             completed_depth = depth;
 
             on_info(&SearchInfo {
@@ -114,7 +194,7 @@ impl Searcher {
             });
 
             // Stop early on a forced mate.
-            if score.abs() > MATE - MAX_PLY as i32 {
+            if is_mate_score(score) {
                 break;
             }
 
@@ -166,42 +246,54 @@ impl Searcher {
         false
     }
 
-    fn search_root(&mut self, pos: &mut Position, depth: i32) -> (i32, Option<Move>, Vec<Move>) {
-        let mut moves = generate_legal(pos);
+    fn search_root(
+        &mut self,
+        pos: &mut Position,
+        depth: i32,
+        mut alpha: i32,
+        beta: i32,
+    ) -> (i32, Option<Move>, Vec<Move>) {
+        let us = pos.side;
+        let mut moves = Vec::with_capacity(64);
+        generate_pseudo(pos, &mut moves);
         if moves.is_empty() {
-            let score = if pos.in_check(pos.side) { -MATE } else { 0 };
+            let score = if pos.in_check(us) { -MATE } else { 0 };
             return (score, None, Vec::new());
         }
 
         let tt_move = self.tt.probe(pos.hash).map(|e| e.best);
         let k1 = self.killers[0][0];
         let k2 = self.killers[0][1];
-        order_moves(
-            pos,
-            &mut moves,
-            tt_move,
-            k1,
-            k2,
-            &self.history,
-            pos.side.index(),
-        );
+        order_moves(pos, &mut moves, tt_move, k1, k2, &self.history, us.index());
 
-        let mut alpha = -INF;
-        let beta = INF;
-        let mut best_move = moves[0];
+        let original_alpha = alpha;
+        let in_check = pos.in_check(us);
+        let child_depth = if in_check && (2..12).contains(&depth) {
+            depth
+        } else {
+            depth - 1
+        };
+
+        let mut best_move = Move::NULL;
         let mut best_score = -INF;
         let mut best_line: Vec<Move> = Vec::new();
         let mut child: Vec<Move> = Vec::new();
+        let mut searched = 0usize;
 
-        for (i, mv) in moves.iter().enumerate() {
+        for mv in moves.iter() {
             let undo = pos.make_move(*mv);
-            let score = if i == 0 {
-                -self.negamax(pos, depth - 1, -beta, -alpha, 1, &mut child)
+            if !mover_king_is_safe(pos, us) {
+                pos.unmake_move(*mv, undo);
+                continue;
+            }
+
+            let score = if searched == 0 {
+                -self.negamax(pos, child_depth, -beta, -alpha, 1, &mut child)
             } else {
-                let s = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, 1, &mut child);
+                let s = -self.negamax(pos, child_depth, -alpha - 1, -alpha, 1, &mut child);
                 if s > alpha && s < beta && !self.stopped {
                     child.clear();
-                    -self.negamax(pos, depth - 1, -beta, -alpha, 1, &mut child)
+                    -self.negamax(pos, child_depth, -beta, -alpha, 1, &mut child)
                 } else {
                     s
                 }
@@ -211,6 +303,7 @@ impl Searcher {
             if self.stopped {
                 break;
             }
+            searched += 1;
 
             if score > best_score {
                 best_score = score;
@@ -221,16 +314,31 @@ impl Searcher {
                 if score > alpha {
                     alpha = score;
                 }
+                if alpha >= beta {
+                    break;
+                }
             }
         }
 
+        if searched == 0 {
+            let score = if pos.in_check(us) { -MATE } else { 0 };
+            return (score, None, Vec::new());
+        }
+
         if !self.stopped && best_score.abs() < MATE - MAX_PLY as i32 {
+            let bound = if best_score <= original_alpha {
+                Bound::Upper
+            } else if best_score >= beta {
+                Bound::Lower
+            } else {
+                Bound::Exact
+            };
             self.tt.store(
                 pos.hash,
                 best_move,
-                best_score,
+                score_to_tt(best_score, 0),
                 depth as i16,
-                Bound::Exact as u8,
+                bound as u8,
             );
         }
 
@@ -253,7 +361,11 @@ impl Searcher {
         }
         self.nodes += 1;
 
-        if ply > 0 && (pos.halfmove >= 100 || pos.is_repetition() || pos.insufficient_material()) {
+        if ply > 0
+            && (pos.halfmove >= 100
+                || (!self.null_move && pos.is_repetition())
+                || pos.insufficient_material())
+        {
             return 0;
         }
 
@@ -262,11 +374,12 @@ impl Searcher {
             tt_move = Some(e.best);
             if e.depth as i32 >= depth {
                 let b = e.bound;
+                let tt_score = score_from_tt(e.score, ply);
                 let cutoff = b == Bound::Exact as u8
-                    || (b == Bound::Lower as u8 && e.score >= beta)
-                    || (b == Bound::Upper as u8 && e.score <= alpha);
+                    || (b == Bound::Lower as u8 && tt_score >= beta)
+                    || (b == Bound::Upper as u8 && tt_score <= alpha);
                 if cutoff {
-                    return e.score;
+                    return tt_score;
                 }
             }
         }
@@ -276,48 +389,105 @@ impl Searcher {
         }
 
         let in_check = pos.in_check(pos.side);
-        let mut moves = generate_legal(pos);
+        let mut child: Vec<Move> = Vec::new();
+
+        // Null-move pruning: if we are doing well and have non-pawn material,
+        // give the opponent a free move. If they still cannot reach beta, the
+        // position is almost certainly a fail-high.
+        if !in_check
+            && depth >= 3
+            && !self.null_move
+            && !is_mate_score(beta)
+            && has_non_pawn_material(pos, pos.side)
+        {
+            let static_eval = evaluate(pos);
+            if static_eval >= beta {
+                let reduction = 2 + depth / 4;
+                let undo = pos.make_null();
+                self.null_move = true;
+                let score = -self.negamax(
+                    pos,
+                    (depth - 1 - reduction).max(0),
+                    -beta,
+                    -beta + 1,
+                    ply + 1,
+                    &mut child,
+                );
+                self.null_move = false;
+                pos.unmake_null(undo);
+                if self.stopped {
+                    return 0;
+                }
+                if score >= beta {
+                    return beta;
+                }
+            }
+        }
+
+        let us = pos.side;
+        let mut moves = Vec::with_capacity(64);
+        generate_pseudo(pos, &mut moves);
         if moves.is_empty() {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
 
         let k1 = self.killers[ply][0];
         let k2 = self.killers[ply][1];
-        order_moves(
-            pos,
-            &mut moves,
-            tt_move,
-            k1,
-            k2,
-            &self.history,
-            pos.side.index(),
-        );
+        order_moves(pos, &mut moves, tt_move, k1, k2, &self.history, us.index());
 
+        let extension = if in_check && depth >= 2 && ply < 32 {
+            1
+        } else {
+            0
+        };
         let mut best_score = -INF;
         let mut best_move = Move::NULL;
         let mut bound = Bound::Upper as u8;
-        let mut child: Vec<Move> = Vec::new();
+        let mut searched = 0usize;
 
-        for (i, mv) in moves.iter().enumerate() {
+        for mv in moves.iter() {
             let quiet = pos.board[mv.to as usize] == 0 && mv.flag != FLAG_EP && mv.promo == 0;
 
             let undo = pos.make_move(*mv);
-            let score = if i == 0 {
-                -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, &mut child)
+            if !mover_king_is_safe(pos, us) {
+                pos.unmake_move(*mv, undo);
+                continue;
+            }
+
+            let gives_check = pos.in_check(pos.side);
+            let mut child_depth = depth - 1 + extension;
+            if child_depth < 0 {
+                child_depth = 0;
+            }
+
+            let score = if searched == 0 {
+                -self.negamax(pos, child_depth, -beta, -alpha, ply + 1, &mut child)
             } else {
-                let s = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, &mut child);
+                let mut reduction = 0;
+                if quiet && depth >= 3 && searched >= 3 && !in_check && !gives_check {
+                    reduction = 1 + if depth >= 6 && searched >= 8 { 1 } else { 0 };
+                    reduction = reduction.min(depth - 2).max(0);
+                }
+
+                let reduced_depth = (child_depth - reduction).max(0);
+                let mut s =
+                    -self.negamax(pos, reduced_depth, -alpha - 1, -alpha, ply + 1, &mut child);
+                if s > alpha && reduction > 0 && !self.stopped {
+                    child.clear();
+                    s = -self.negamax(pos, child_depth, -alpha - 1, -alpha, ply + 1, &mut child);
+                }
                 if s > alpha && s < beta && !self.stopped {
                     child.clear();
-                    -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, &mut child)
-                } else {
-                    s
+                    s = -self.negamax(pos, child_depth, -beta, -alpha, ply + 1, &mut child);
                 }
+                s
             };
             pos.unmake_move(*mv, undo);
 
             if self.stopped {
                 return best_score;
             }
+            searched += 1;
 
             if score > best_score {
                 best_score = score;
@@ -344,9 +514,18 @@ impl Searcher {
             }
         }
 
+        if searched == 0 {
+            return if in_check { -MATE + ply as i32 } else { 0 };
+        }
+
         if !self.stopped && best_score.abs() < MATE - MAX_PLY as i32 {
-            self.tt
-                .store(pos.hash, best_move, best_score, depth as i16, bound);
+            self.tt.store(
+                pos.hash,
+                best_move,
+                score_to_tt(best_score, ply),
+                depth as i16,
+                bound,
+            );
         }
 
         best_score
@@ -387,7 +566,9 @@ impl Searcher {
             }
         }
 
-        let mut moves = generate_legal(pos);
+        let us = pos.side;
+        let mut moves = Vec::with_capacity(64);
+        generate_pseudo(pos, &mut moves);
         if moves.is_empty() {
             return if in_check { -MATE + ply as i32 } else { 0 };
         }
@@ -406,20 +587,40 @@ impl Searcher {
             Move::NULL,
             Move::NULL,
             &self.history,
-            pos.side.index(),
+            us.index(),
         );
 
         let mut best = stand_pat;
         let mut child: Vec<Move> = Vec::new();
+        let mut searched = 0usize;
 
         for mv in moves {
+            if !in_check {
+                let gain = if mv.flag == FLAG_EP {
+                    PIECE_VALUE[PieceType::Pawn.index()]
+                } else if mv.promo != 0 {
+                    PIECE_VALUE[mv.promo as usize]
+                } else {
+                    PIECE_VALUE[code_kind(pos.board[mv.to as usize]).index()]
+                };
+                if stand_pat + gain + 200 < alpha {
+                    continue;
+                }
+            }
+
             let undo = pos.make_move(mv);
+            if !mover_king_is_safe(pos, us) {
+                pos.unmake_move(mv, undo);
+                continue;
+            }
+
             let score = -self.quiescence(pos, -beta, -alpha, ply + 1, &mut child);
             pos.unmake_move(mv, undo);
 
             if self.stopped {
                 return best;
             }
+            searched += 1;
 
             if score > best {
                 best = score;
@@ -433,6 +634,10 @@ impl Searcher {
             if alpha >= beta {
                 break;
             }
+        }
+
+        if in_check && searched == 0 {
+            return -MATE + ply as i32;
         }
 
         best

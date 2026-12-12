@@ -2,7 +2,7 @@
 
 use crate::board::Move;
 
-pub const TT_BITS: usize = 16;
+pub const TT_BITS: usize = 20;
 pub const TT_SIZE: usize = 1 << TT_BITS;
 pub const TT_MASK: usize = TT_SIZE - 1;
 

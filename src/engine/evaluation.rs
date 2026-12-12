@@ -76,8 +76,19 @@ const KING_PST: [i32; 64] = [
     -30, -40, -40, -50, -50, -40, -40, -30, //
 ];
 
+const KING_EG: [i32; 64] = [
+    -50, -30, -30, -30, -30, -30, -30, -50, //
+    -30, -30, 0, 0, 0, 0, -30, -30, //
+    -30, -10, 20, 30, 30, 20, -10, -30, //
+    -30, -10, 30, 40, 40, 30, -10, -30, //
+    -30, -10, 30, 40, 40, 30, -10, -30, //
+    -30, -10, 20, 30, 30, 20, -10, -30, //
+    -30, -20, -10, 0, 0, -10, -20, -30, //
+    -50, -40, -30, -20, -20, -30, -40, -50, //
+];
+
 #[inline]
-fn pst(kind: PieceType, color: Color, sq: u8) -> i32 {
+fn pst(kind: PieceType, color: Color, sq: u8, phase: i32) -> i32 {
     let idx = if color == Color::White {
         sq as usize
     } else {
@@ -89,7 +100,11 @@ fn pst(kind: PieceType, color: Color, sq: u8) -> i32 {
         PieceType::Bishop => BISHOP_PST[idx],
         PieceType::Rook => ROOK_PST[idx],
         PieceType::Queen => QUEEN_PST[idx],
-        PieceType::King => KING_PST[idx],
+        PieceType::King => {
+            let mg = KING_PST[idx];
+            let eg = KING_EG[idx];
+            (mg * phase + eg * (24 - phase)) / 24
+        }
     }
 }
 
@@ -97,6 +112,15 @@ fn pst(kind: PieceType, color: Color, sq: u8) -> i32 {
 pub fn evaluate(pos: &Position) -> i32 {
     let mut white = 0i32;
     let mut black = 0i32;
+
+    let mut phase = 0i32;
+    for pieces in &pos.pieces {
+        phase += 4 * crate::bitops::popcount(pieces[PieceType::Queen.index()]) as i32;
+        phase += 2 * crate::bitops::popcount(pieces[PieceType::Rook.index()]) as i32;
+        phase += crate::bitops::popcount(pieces[PieceType::Bishop.index()]) as i32;
+        phase += crate::bitops::popcount(pieces[PieceType::Knight.index()]) as i32;
+    }
+    let phase = phase.min(24);
 
     for color in [Color::White, Color::Black] {
         let ci = color.index();
@@ -114,7 +138,7 @@ pub fn evaluate(pos: &Position) -> i32 {
                 } else {
                     PIECE_VALUE[k]
                 };
-                side_score += material + pst(kind, color, sq);
+                side_score += material + pst(kind, color, sq, phase);
             }
         }
 
@@ -125,6 +149,7 @@ pub fn evaluate(pos: &Position) -> i32 {
         side_score += mobility(pos, color);
         side_score += pawn_structure(pos, color);
         side_score += rook_files(pos, color);
+        side_score += king_safety(pos, color, phase);
 
         if color == Color::White {
             white += side_score;
@@ -270,6 +295,73 @@ fn rook_files(pos: &Position, color: Color) -> i32 {
                 score += 8;
             }
         }
+
+        let seventh = if color == Color::White { 6 } else { 1 };
+        if (sq >> 3) == seventh {
+            score += 20;
+        }
     }
     score
+}
+
+fn king_safety(pos: &Position, color: Color, phase: i32) -> i32 {
+    if phase == 0 {
+        return 0;
+    }
+
+    let ci = color.index();
+    let ksq = pos.king_square(color);
+    let kf = (ksq & 7) as i32;
+    let kr = (ksq >> 3) as i32;
+    let dir = if color == Color::White { 1 } else { -1 };
+    let own_pawns = pos.pieces[ci][PieceType::Pawn.index()];
+    let mut score = 0i32;
+
+    // Pawn shield: pawns in front of the king are good; missing ones are bad.
+    for df in -1..=1 {
+        let f = kf + df;
+        if !(0..8).contains(&f) {
+            continue;
+        }
+        for rr in 1..=2 {
+            let r = kr + dir * rr;
+            if !(0..8).contains(&r) {
+                continue;
+            }
+            let sq = (r * 8 + f) as u8;
+            if own_pawns & (1u64 << sq) != 0 {
+                score += if rr == 1 { 10 } else { 5 };
+            } else {
+                score -= if rr == 1 { 8 } else { 4 };
+            }
+        }
+    }
+
+    // Open files next to the king are a liability in the middlegame.
+    for df in -1..=1 {
+        let f = kf + df;
+        if !(0..8).contains(&f) {
+            continue;
+        }
+        let file_mask = 0x0101_0101_0101_0101u64 << f;
+        if own_pawns & file_mask == 0 {
+            score -= 6;
+        }
+    }
+
+    // Enemy attacks on the king's ring. Cheap enough for every eval and
+    // catches loose pieces and overloaded defenders.
+    let ring = tables().king[ksq as usize] | (1u64 << ksq);
+    let mut enemy_attackers = 0;
+    let mut bb = ring;
+    while bb != 0 {
+        let sq = bb.trailing_zeros() as u8;
+        bb &= bb - 1;
+        if pos.is_square_attacked(sq, color.opposite()) {
+            enemy_attackers += 1;
+        }
+    }
+    score -= enemy_attackers * 4;
+
+    score * phase / 24
 }

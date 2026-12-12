@@ -3,7 +3,7 @@
 **Relevant One Damn Eye Open Opponent** — a small bitboard chess engine written in
 Rust, with an optional NASM x86-64 helper.
 
-- Version: `0.1.0`
+- Version: `0.2.0`
 - Protocol: UCI
 - Target: Linux x86-64 (developed on Arch Linux)
 - Long-term aspirations (not claims): 314, 2718, 3141 Elo
@@ -12,15 +12,20 @@ Rust, with an optional NASM x86-64 helper.
 
 ## Status
 
-RODEO v0.1.0 is a deliberately weak but honest baseline:
+RODEO v0.2.0 is a strength-focused pass over the v0.1.0 baseline:
 
 - Complete legal move generation: castling, en passant, promotion, checks,
   checkmate, stalemate, 50-move rule, repetition and basic insufficient material.
 - Bitboard board representation with incremental make/unmake and Zobrist hashing.
-- Handcrafted evaluation: material, piece-square tables, mobility, pawn
-  structure, bishop pair, rook files.
-- Search: iterative deepening negamax, alpha-beta, quiescence, PVS, transposition
-  table, killer moves and history heuristic.
+- Handcrafted evaluation: material, tapered piece-square tables, mobility, pawn
+  structure, passed pawns, bishop pair, rook files, rook on the seventh, king
+  safety and pawn shelter.
+- Search: iterative deepening with aspiration windows, alpha-beta/PVS,
+  quiescence with delta pruning, null-move pruning, late move reductions, check
+  extensions, transposition table with mate-score adjustment, killer moves and
+  history heuristic.
+- Pseudo-legal move generation inside the search, with a single legality check
+  after make, for better nodes per second.
 - Time management for `depth`, `movetime`, `wtime`/`btime` with increments, and
   `stop`.
 - Transposition table retained across moves within a game and cleared on
@@ -32,7 +37,7 @@ RODEO v0.1.0 is a deliberately weak but honest baseline:
   remains dependency-free; GUI dependencies are isolated to the `rodeo-gui`
   workspace member.
 
-No opening book, no neural network, no endgame tablebases, no Elo claim.
+No opening book, no neural network, no endgame tablebases, no 3141 Elo claim.
 
 ## Build
 
@@ -59,8 +64,8 @@ Standalone Linux and Windows binaries are attached to the GitHub release:
 
 | Platform | Archive | Contents |
 | --- | --- | --- |
-| Linux x86-64 | `rodeo-0.1.0-linux-x86_64.tar.gz` | `rodeo`, `play`, `rodeo-gui` |
-| Windows x86-64 | `rodeo-0.1.0-windows-x86_64.zip` | `rodeo.exe`, `play.exe`, `rodeo-gui.exe` |
+| Linux x86-64 | `rodeo-0.2.0-linux-x86_64.tar.gz` | `rodeo`, `play`, `rodeo-gui` |
+| Windows x86-64 | `rodeo-0.2.0-windows-x86_64.zip` | `rodeo.exe`, `play.exe`, `rodeo-gui.exe` |
 
 No Rust toolchain is needed to run these. The Linux GUI needs a desktop session
 with OpenGL (X11 or Wayland); the engine and terminal game only need glibc.
@@ -71,7 +76,7 @@ Checksums are published as `SHA256SUMS.txt`.
 A ready-to-run pure-Rust Windows x86-64 package is available at:
 
 ```text
-dist/rodeo-0.1.0-windows-x86_64.zip
+dist/rodeo-0.2.0-windows-x86_64.zip
 ```
 
 It contains `rodeo.exe` (UCI engine), `play.exe` (terminal game),
@@ -275,6 +280,16 @@ legal move after searching. Legality is never compromised.
 
 ## Rating estimate (provisional)
 
+### v0.2.0 strength pass
+
+A direct 40-game match between v0.1.0 and v0.2.0 at 2s + 0.02s (20 openings,
+colors reversed) finished **31 wins, 4 draws, 5 losses** for v0.2.0. That is
+approximately **+270 Elo** for the new build, with a wide 95% interval of about
++123 to +415 Elo. The absolute rating has not been re-measured yet; treat the
+v0.1.0 anchor below as a starting point, not a v0.2.0 claim.
+
+### v0.1.0 baseline
+
 Measured with a gauntlet against Stockfish 19 using `UCI_LimitStrength` and
 `UCI_Elo`, time control 5s + 0.05s, 12 short opening lines, 268 games total.
 
@@ -319,6 +334,7 @@ above is not a substitute for an official tournament rating.
 
 | Version | Opponent | Games | W | D | L | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
+| 0.2.0 | RODEO 0.1.0 | 40 | 31 | 4 | 5 | approx +270 Elo, tc 2s+0.02s |
 | 0.1.0 | Stockfish 19 UCI_Elo ladder | 268 | 152 | 15 | 101 | provisional ~2080, tc 5s+0.05s |
 
 ## License

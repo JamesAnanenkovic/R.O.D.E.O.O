@@ -25,6 +25,16 @@ pub struct Undo {
     pub hash: u64,
 }
 
+/// State needed to undo a null move. Null moves do not touch the board or the
+/// repetition history; they only flip the side to move and clear en passant.
+#[derive(Clone, Copy, Debug)]
+pub struct NullUndo {
+    pub ep: Option<u8>,
+    pub halfmove: u32,
+    pub fullmove: u32,
+    pub hash: u64,
+}
+
 #[derive(Clone)]
 pub struct Position {
     /// Mailbox mirror of the bitboards: 0 = empty, 1..=12 = piece code.
@@ -288,6 +298,40 @@ impl Position {
         }
 
         undo
+    }
+
+    /// Pass the turn without moving a piece. Used for null-move pruning.
+    pub fn make_null(&mut self) -> NullUndo {
+        let undo = NullUndo {
+            ep: self.ep,
+            halfmove: self.halfmove,
+            fullmove: self.fullmove,
+            hash: self.hash,
+        };
+
+        let z = zobrist();
+        if let Some(ep) = self.ep {
+            self.hash ^= z.ep_file[file_of(ep) as usize];
+        }
+        self.hash ^= z.side;
+
+        let old_side = self.side;
+        self.ep = None;
+        self.side = old_side.opposite();
+        self.halfmove += 1;
+        if old_side == Color::Black {
+            self.fullmove += 1;
+        }
+
+        undo
+    }
+
+    pub fn unmake_null(&mut self, undo: NullUndo) {
+        self.side = self.side.opposite();
+        self.ep = undo.ep;
+        self.halfmove = undo.halfmove;
+        self.fullmove = undo.fullmove;
+        self.hash = undo.hash;
     }
 
     pub fn unmake_move(&mut self, mv: Move, undo: Undo) {
