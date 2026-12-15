@@ -3,7 +3,7 @@
 **Relevant One Damn Eye Open Opponent** — a small bitboard chess engine written in
 Rust, with an optional NASM x86-64 helper.
 
-- Version: `0.2.0`
+- Version: `0.3.0`
 - Protocol: UCI
 - Target: Linux x86-64 (developed on Arch Linux)
 - Long-term aspirations (not claims): 314, 2718, 3141 Elo
@@ -11,6 +11,13 @@ Rust, with an optional NASM x86-64 helper.
 > Nothing has just dropped.
 
 ## Status
+
+RODEO v0.3.0 is a GUI overhaul over the v0.2.0 engine: Rodeoo the star-headed
+character (welcome screen, Story/Free Play modes, dialogue + backteller,
+check-flame effects, checkmate sword cinematic), portable static Linux
+engine builds, and a glibc-2.28-baseline GUI for older Debian-family systems
+(Pardus school computers included). The v0.2.0 engine strength work remains
+unchanged:
 
 RODEO v0.2.0 is a strength-focused pass over the v0.1.0 baseline:
 
@@ -64,19 +71,28 @@ Standalone Linux and Windows binaries are attached to the GitHub release:
 
 | Platform | Archive | Contents |
 | --- | --- | --- |
-| Linux x86-64 | `rodeo-0.2.0-linux-x86_64.tar.gz` | `rodeo`, `play`, `rodeo-gui` |
-| Windows x86-64 | `rodeo-0.2.0-windows-x86_64.zip` | `rodeo.exe`, `play.exe`, `rodeo-gui.exe` |
+| Linux x86-64 | `rodeo-0.3.0-linux-x86_64.tar.gz` | `rodeo`, `play`, `rodeo-gui` |
+| Windows x86-64 | `rodeo-0.3.0-windows-x86_64.zip` | `rodeo.exe`, `play.exe`, `rodeo-gui.exe` |
 
-No Rust toolchain is needed to run these. The Linux GUI needs a desktop session
-with OpenGL (X11 or Wayland); the engine and terminal game only need glibc.
-Checksums are published as `SHA256SUMS.txt`.
+No Rust toolchain is needed to run these, and no root privileges or package
+installation are required — extract and run.
+
+**Portability (Linux).** The engine and terminal game are fully static
+(x86-64 musl, verified with `ldd`: no shared libraries at all). The GUI needs
+a glibc 2.28 baseline (Debian 10+ / Pardus) plus the desktop's own
+X11/Wayland and OpenGL driver libraries, which it loads at runtime; it links
+only glibc's own libraries directly, and its fonts are embedded. A fully
+static GUI is not viable because winit dlopens the display/GL libraries,
+which musl static binaries cannot do — this was verified empirically, not
+assumed. Checksums are published as `SHA256SUMS.txt`. Rebuild the packages
+with `tools/package-release.sh`.
 
 ## Windows build
 
 A ready-to-run pure-Rust Windows x86-64 package is available at:
 
 ```text
-dist/rodeo-0.2.0-windows-x86_64.zip
+dist/rodeo-0.3.0-windows-x86_64.zip
 ```
 
 It contains `rodeo.exe` (UCI engine), `play.exe` (terminal game),
@@ -334,6 +350,7 @@ above is not a substitute for an official tournament rating.
 
 | Version | Opponent | Games | W | D | L | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
+| 0.3.0 | — | — | — | — | — | GUI/story overhaul + portable release; engine unchanged from 0.2.0 |
 | 0.2.0 | RODEO 0.1.0 | 40 | 31 | 4 | 5 | approx +270 Elo, tc 2s+0.02s |
 | 0.1.0 | Stockfish 19 UCI_Elo ladder | 268 | 152 | 15 | 101 | provisional ~2080, tc 5s+0.05s |
 
